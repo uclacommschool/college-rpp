@@ -2,7 +2,7 @@
 ##
 ## [ PROJ ] < College Data Project >
 ## [ FILE ] < psd_core_function_list.R >
-## [ AUTH ] < Jeffrey Yo / yjeffrey77, updated 08/20/2026 aridimagiba >
+## [ AUTH ] < Jeffrey Yo / yjeffrey77, updated 12/09/2026 aridimagiba >
 ##
 ## Renamed from psd_rfk_function_list.R.Name now reflects that this is the core, 
 ## shared function library for the whole PSD pipeline — expected to grow as 
@@ -46,13 +46,16 @@
 #   check_type()            — compares column types across data frames
 #   check_type_mismatch()   — surfaces type mismatches before binding
 #
-# Part 3 - Reference/QA
+# Part 3 - Annotation
+#    flag_superseded()       — flags placeholder rows superseded by a later
+#                              NSC/STAFF_VERIFIED record (annotation only;
+#                              called by dedup-apply-corrections.R Part 9)
+#
+# Part 4 - Reference/QA
 #   check_person()          — filter by first and last name
 #   check_person_first()    — filter by first name
 #   check_person_last()     — filter by last name
-#   check_id()              — filter by student ID
-## -----------------------------------------------------------------------------
-
+#   check_id()              — filter by student ID 
 ## -----------------------------------------------------------------------------
 ## Part 0 - Guards/Assertions
 ## -----------------------------------------------------------------------------
@@ -135,8 +138,8 @@ clean_names_nsc_data<-function(nsc_data){
 
 add_student_id<-function(nsc_data){
   nsc_data <- nsc_data %>% 
-    mutate(student_id = str_extract(string = your_unique_identifier,
-                                    pattern = "[\\d\\w\\d]+[^[:punct:]]"))
+    mutate(student_id = str_squish(str_remove(string = your_unique_identifier,
+                                    "_.*$")))
   nsc_data <- select(nsc_data, student_id,  first_name, middle_name, last_name, name_suffix, req_return_field, record_found,
                      high_school_code, hs_grad_date, college_code, college_name, college_state, cc_4year, public_private,
                      enrollment_begin, enrollment_end, enrollment_status, he_graduated, coll_grad_date, degree_title, major, college_sequence,
@@ -485,7 +488,99 @@ check_type_mismatch <- function(df_list, df_names = NULL) {
 }
 
 ## -----------------------------------------------------------------------------
-## Part 3 - Reference Functions
+## Part 3 - Annotation
+## -----------------------------------------------------------------------------
+
+#' Flag placeholder rows superseded by a later authoritative record
+#'
+#' Annotation only: adds superseded_by_later_record (TRUE/FALSE). No rows are
+#' added or removed. Supports reporting accuracy (e.g. completion rates), so a
+#' placeholder resolved by a later authoritative record doesn't keep counting
+#' as "still missing," while staying in the data as a historical record.
+#'
+#' Run it on a FINAL, corrected PSD (after dedup collapse, contamination fixes
+#' and targeted removals). On a contaminated row set it can match a
+#' placeholder to another student's record. See dedup-investigation-log.md
+#' [2026-08-27], and the 2026-09-03 move of this logic to the end of
+#' dedup-apply-corrections.R. Moved here from that script's Part 9 on
+#' 2026-12-09 so the outcomes work can reuse it.
+#'
+#' Rules (confirmed 08/27/2026):
+#'   - Can be flagged: any row whose status_source is NOT a superseding source
+#'     (STAFF, SELF-REPORTED, INFERRED, OLD_PSD, MISSING DATA).
+#'   - Can supersede: only status_source in superseding_sources (default NSC,
+#'     STAFF_VERIFIED). Plain historical "STAFF" is not treated as authoritative.
+#'   - Rule 1 (specific term, e.g. fall): superseded if an authoritative record
+#'     exists for the same psd_id + record_term + record_year.
+#'   - Rule 2 (hedge term "enrolled anytime after fall"): superseded if an
+#'     authoritative record exists for the same psd_id + record_year in any of
+#'     winter/spring/summer. NSC never uses the hedge term itself.
+#'   - Known gap (log 2026-08-29): neither rule checks "has this student
+#'     already graduated," so post-graduation placeholders aren't flagged.
+#'
+#' @param psd Corrected PSD data frame
+#' @param superseding_sources status_source values that count as authoritative
+#' @param hedge_term record_term used when the exact term is unknown
+#' @param specific_terms_after_fall terms that resolve the hedge term
+#' @return psd with superseded_by_later_record added (replaced if already present)
+# Called in dedup-apply-corrections.R, Part 9
+flag_superseded <- function(psd,
+                            superseding_sources = c("NSC", "STAFF_VERIFIED"),
+                            hedge_term = "enrolled anytime after fall",
+                            specific_terms_after_fall = c("winter", "spring", "summer")) {
+  # Drop any existing flag so re-running doesn't produce .x/.y columns
+  psd <- psd %>% select(-any_of("superseded_by_later_record"))
+  n_in <- nrow(psd)
+  
+  authoritative_records <- psd %>%
+    filter(status_source %in% superseding_sources) %>%
+    mutate(record_term_lower = tolower(record_term)) %>%
+    distinct(psd_id, record_term_lower, record_year)
+  
+  rule1_superseded <- psd %>%
+    filter(!status_source %in% superseding_sources,
+           tolower(record_term) != hedge_term) %>%
+    mutate(record_term_lower = tolower(record_term)) %>%
+    semi_join(authoritative_records, by = c("psd_id", "record_term_lower", "record_year")) %>%
+    distinct(psd_id, record_term, record_year)
+  
+  authoritative_specific_terms <- authoritative_records %>%
+    filter(record_term_lower %in% specific_terms_after_fall) %>%
+    distinct(psd_id, record_year)
+  
+  rule2_superseded <- psd %>%
+    filter(!status_source %in% superseding_sources,
+           tolower(record_term) == hedge_term) %>%
+    semi_join(authoritative_specific_terms, by = c("psd_id", "record_year")) %>%
+    distinct(psd_id, record_term, record_year)
+  
+  superseded_lookup <- bind_rows(rule1_superseded, rule2_superseded) %>%
+    distinct() %>%
+    mutate(superseded_by_later_record = TRUE)
+  
+  # The join key also matches the authoritative row doing the superseding, so
+  # the status_source condition keeps that row from being flagged itself.
+  psd <- psd %>%
+    left_join(superseded_lookup, by = c("psd_id", "record_term", "record_year")) %>%
+    mutate(superseded_by_later_record = coalesce(superseded_by_later_record, FALSE) &
+             !status_source %in% superseding_sources)
+  
+  # Guard: annotation must never change the row count
+  assert_row_count_stable(n_in, psd, "flag_superseded() join")
+  
+  # Guard: an authoritative row must never be flagged
+  n_authoritative_flagged <- sum(psd$superseded_by_later_record &
+                                   psd$status_source %in% superseding_sources)
+  if (n_authoritative_flagged > 0) {
+    stop(n_authoritative_flagged, " authoritative-source row(s) incorrectly flagged ",
+         "as superseded — investigate flag_superseded() before continuing.")
+  }
+  
+  psd
+}
+
+## -----------------------------------------------------------------------------
+## Part 4 - Reference Functions
 ## -----------------------------------------------------------------------------
 # NOTE: These are interactive QA tools for ad hoc investigation
 # They are NOT called by any pipeline script

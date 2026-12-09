@@ -9,8 +9,7 @@
 
 #Goal: Apply already-confirmed corrections to a PSD snapshot — lag
 #annotation, targeted removal, identity-field fixes, and duplicate
-#collapse — then export a corrected file. This is the EXECUTION half of
-#what was previously one script (dedup-psd-records.R). It does not do
+#collapse — then export a corrected file. It does not do
 #any exploration or manual review itself; every decision it applies was
 #already made and recorded in the companion file, dedup-investigation.R.
 #
@@ -27,8 +26,7 @@
 #investigation that led to everything this script applies.
 #
 #⚠️ PREREQUISITE: run independently (environment cleared between
-#scripts) — loads previous_psd fresh, does not depend on 01/02/04/05
-#having run in this session.
+#scripts) — loads previous_psd fresh.
 
 ################################################################################
 
@@ -80,8 +78,8 @@ r_review_csv <- "20260902-rfk-r-review-tracking-dimagiba.csv"
 contamination_corrections_csv <- "contamination_corrections_tracking.csv"
 
 # ⚠️ UPDATE: output filenames for this run.
-corrected_psd_filename <- "20261025-rfk-psd-sanchez-dedup.csv"
-severity_tracking_filename <- "20261025-rfk-dedup-severity-tracking-sanchez.csv"
+corrected_psd_filename <- "20261201-rfk-psd-dimagiba-dedup.csv"
+severity_tracking_filename <- "20261201-rfk-dedup-severity-tracking-dimagiba.csv"
 
 # ⚠️ UPDATE: filename per run. Written to Data Quality in Part 8.
 removed_inferred_filename <- "20261025-rfk-removed-inferred-rows-sanchez.csv"
@@ -133,7 +131,7 @@ institution_lookup <- read_csv(file.path(box_file_dir,
 
 
 ## -----------------------------------------------------------------------------
-## Part 3 - Read confirmed review outcomes from dedup-investigation.R's
+## Part 2 - Read confirmed review outcomes from dedup-investigation.R's
 ## CSV exports
 ## -----------------------------------------------------------------------------
 
@@ -157,7 +155,7 @@ cat("Loaded r_review_tracking: ", nrow(r_review_tracking), " psd_id(s), ",
     sum(r_review_tracking$reviewed), " reviewed.\n", sep = "")
 
 ## -----------------------------------------------------------------------------
-## Part 4 - Apply confirmed identity-field corrections (master-list merge)
+## Part 3 - Apply confirmed identity-field corrections (master-list merge)
 ## -----------------------------------------------------------------------------
 # For every psd_id confirmed in identity_review_tracking with an outcome
 # starting "single data entry error - not a collision" (reviewed = TRUE,
@@ -269,7 +267,7 @@ nbsp_remaining
 # pattern assumed above and needs individual review before proceeding.
 
 ## -----------------------------------------------------------------------------
-## Part 5 - Re-derive scan objects needed for collapse (deterministic —
+## Part 4 - Re-derive scan objects needed for collapse (deterministic —
 ## re-computed here rather than read from a file, since none of this
 ## depends on human judgment; it's the exact same logic as
 ## dedup-investigation.R's Part 2/5, just re-run against this script's
@@ -337,7 +335,7 @@ safe_ids <- dedup_scope %>% filter(severity == "safe") %>% pull(psd_id)
 severe_ids <- dedup_scope %>% filter(severity == "severe") %>% pull(psd_id)
 
 ## -----------------------------------------------------------------------------
-## Part 5b - severe_review_tracking (moved here: needs dedup_scope from Part 5; rebuilt identically to
+## Part 5 - severe_review_tracking (moved here: needs dedup_scope from Part 5; rebuilt identically to
 ## dedup-investigation.R's Part 6 — fully self-contained/hardcoded, no
 ## file read needed for this piece specifically)
 ## -----------------------------------------------------------------------------
