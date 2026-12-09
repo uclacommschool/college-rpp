@@ -9,8 +9,7 @@
 
 #Goal: Apply already-confirmed corrections to a PSD snapshot — lag
 #annotation, targeted removal, identity-field fixes, and duplicate
-#collapse — then export a corrected file. This is the EXECUTION half of
-#what was previously one script (dedup-psd-records.R). It does not do
+#collapse — then export a corrected file. It does not do
 #any exploration or manual review itself; every decision it applies was
 #already made and recorded in the companion file, dedup-investigation.R.
 #
@@ -27,8 +26,7 @@
 #investigation that led to everything this script applies.
 #
 #⚠️ PREREQUISITE: run independently (environment cleared between
-#scripts) — loads previous_psd fresh, does not depend on 01/02/04/05
-#having run in this session.
+#scripts) — loads previous_psd fresh.
 
 ################################################################################
 
@@ -38,7 +36,7 @@
 
 library(tidyverse)
 library(readr)
-
+source(file.path("psd_core_function_list.R"))
 ## ---------------------------
 ## directory paths
 ## ---------------------------
@@ -80,11 +78,11 @@ r_review_csv <- "20260902-rfk-r-review-tracking-dimagiba.csv"
 contamination_corrections_csv <- "contamination_corrections_tracking.csv"
 
 # ⚠️ UPDATE: output filenames for this run.
-corrected_psd_filename <- "20261025-rfk-psd-sanchez-dedup.csv"
-severity_tracking_filename <- "20261025-rfk-dedup-severity-tracking-sanchez.csv"
+corrected_psd_filename <- "20261209-rfk-psd-dimagiba-dedup.csv"
+severity_tracking_filename <- "20261209-rfk-dedup-severity-tracking-dimagiba.csv"
 
 # ⚠️ UPDATE: filename per run. Written to Data Quality in Part 8.
-removed_inferred_filename <- "20261025-rfk-removed-inferred-rows-sanchez.csv"
+removed_inferred_filename <- "2026109-rfk-removed-inferred-rows-dimagiba.csv"
 ## -----------------------------------------------------------------------------
 ## Data Quality folder
 ## -----------------------------------------------------------------------------
@@ -133,7 +131,7 @@ institution_lookup <- read_csv(file.path(box_file_dir,
 
 
 ## -----------------------------------------------------------------------------
-## Part 3 - Read confirmed review outcomes from dedup-investigation.R's
+## Part 2 - Read confirmed review outcomes from dedup-investigation.R's
 ## CSV exports
 ## -----------------------------------------------------------------------------
 
@@ -157,7 +155,7 @@ cat("Loaded r_review_tracking: ", nrow(r_review_tracking), " psd_id(s), ",
     sum(r_review_tracking$reviewed), " reviewed.\n", sep = "")
 
 ## -----------------------------------------------------------------------------
-## Part 4 - Apply confirmed identity-field corrections (master-list merge)
+## Part 3 - Apply confirmed identity-field corrections (master-list merge)
 ## -----------------------------------------------------------------------------
 # For every psd_id confirmed in identity_review_tracking with an outcome
 # starting "single data entry error - not a collision" (reviewed = TRUE,
@@ -268,8 +266,24 @@ nbsp_remaining
 # Expect 0. If not, some instance didn't match the letter-NBSP-letter
 # pattern assumed above and needs individual review before proceeding.
 
+# ─────────────────────────────────────────────────────────────────────
+# PATTERN-BASED CORRECTION: student_id carrying the NSC "_" suffix
+# (see dedup-investigation-log.md [2026-12-08], 2016TCDS55)
+
+previous_psd <- previous_psd %>%
+  mutate(student_id = str_squish(str_remove(student_id, "_.*$")))
+
+# Guard: 2016TCDS55 should now have exactly one student_id, matching the roster
+tcds_psd    <- previous_psd %>% filter(psd_id == "2016TCDS55") %>% distinct(student_id) %>% pull()
+tcds_roster <- master_stu_list %>% filter(psd_id == "2016TCDS55") %>% pull(student_id) %>% as.character()
+
+if (length(tcds_psd) != 1 || !identical(tcds_psd, tcds_roster)) {
+  stop("2016TCDS55 student_id after cleanup (", paste(tcds_psd, collapse = ", "),
+       ") doesn't match master_stu_list (", paste(tcds_roster, collapse = ", "), ").")
+}
+
 ## -----------------------------------------------------------------------------
-## Part 5 - Re-derive scan objects needed for collapse (deterministic —
+## Part 4 - Re-derive scan objects needed for collapse (deterministic —
 ## re-computed here rather than read from a file, since none of this
 ## depends on human judgment; it's the exact same logic as
 ## dedup-investigation.R's Part 2/5, just re-run against this script's
@@ -337,7 +351,7 @@ safe_ids <- dedup_scope %>% filter(severity == "safe") %>% pull(psd_id)
 severe_ids <- dedup_scope %>% filter(severity == "severe") %>% pull(psd_id)
 
 ## -----------------------------------------------------------------------------
-## Part 5b - severe_review_tracking (moved here: needs dedup_scope from Part 5; rebuilt identically to
+## Part 5 - severe_review_tracking (moved here: needs dedup_scope from Part 5; rebuilt identically to
 ## dedup-investigation.R's Part 6 — fully self-contained/hardcoded, no
 ## file read needed for this piece specifically)
 ## -----------------------------------------------------------------------------
@@ -1100,16 +1114,16 @@ if (length(ids_with_zero_rows) > 0) {
 }
 
 ## -----------------------------------------------------------------------------
-## Part 8 - Targeted removal: confirmed post-graduation stale placeholders
+## Part 8 - Targeted removals
 ## -----------------------------------------------------------------------------
 
-# NOT a general automated rule, unlike Part 1.5's Rules 1/2 — a TARGETED
+# NOT a general automated rule, unlike Part 9 — a TARGETED
 # correction, individually confirmed via r_review_tracking's manual
 # review, for psd_ids with a genuine NSC graduation followed by a stale
 # INFERRED placeholder that serves no purpose now that the student has
 # actually graduated.
 #
-# WHY Part 1.5's Rules 1/2 don't catch these automatically: both rules
+# WHY Part 9 don't catch these automatically: both rules
 # only supersede a placeholder if an authoritative record exists for the
 # SAME specific term/year. A graduation isn't a "this term" fact — it's
 # terminal — but neither rule checks "has this student already
@@ -1149,119 +1163,68 @@ previous_psd_corrected <- previous_psd_corrected %>%
 cat(nrow(removed_inferred_rows), " stale INFERRED row(s) removed for ",
     length(targeted_removal_ids), " confirmed post-graduation psd_id(s).\n", sep = "")
 
-# Save a record of exactly which rows were removed
-write.csv(removed_inferred_rows,
-          file = file.path(data_quality_dir, removed_inferred_filename),
-          row.names = FALSE)
+removed_inferred_rows <- removed_inferred_rows %>%
+  mutate(removal_reason = "post-graduation stale INFERRED placeholder (Part 8)")
 
+# 2024KOEB54: college-plan row(s) for a student who did not earn a Regular
+# Diploma — not in the NSC graduate file or master_stu_list, so outside the
+# cohort per the Technical Guide (cohort N = Regular Diploma graduates at
+# the June ceremony). Confirmed 2026-12-08; see dedup-investigation-log.md.
+non_cohort_ids <- c("2024KOEB54")
 
+# ⚠️ Set from the check run on 2026-12-08 (rows found for 2024KOEB54)
+n_expected_non_cohort <- 1
+
+# Guard 1: only remove an id that is truly absent from the roster. If it
+# is ever added to master_stu_list, stop and re-decide, don't delete.
+in_roster <- intersect(non_cohort_ids, master_stu_list$psd_id)
+if (length(in_roster) > 0) {
+  stop("non_cohort_ids now appear in master_stu_list — re-review before removing: ",
+       paste(in_roster, collapse = ", "))
+}
+
+removed_non_cohort_rows <- previous_psd_corrected %>%
+  filter(psd_id %in% non_cohort_ids)
+
+# Guard 2: remove exactly the rows that were reviewed
+if (nrow(removed_non_cohort_rows) != n_expected_non_cohort) {
+  stop("Expected ", n_expected_non_cohort, " non-cohort row(s) — found ",
+       nrow(removed_non_cohort_rows), ". Investigate before removing anything.")
+}
+
+previous_psd_corrected <- previous_psd_corrected %>%
+  filter(!psd_id %in% non_cohort_ids)
+
+cat(nrow(removed_non_cohort_rows), " non-cohort row(s) removed for ",
+    length(non_cohort_ids), " psd_id(s): ",
+    paste(non_cohort_ids, collapse = ", "), "\n", sep = "")
+
+removed_non_cohort_rows <- removed_non_cohort_rows %>%
+  mutate(removal_reason = "outside cohort - no Regular Diploma, not in roster (Part 8b)")
+
+# Save a record of every row removed by targeted removal (Parts 8 + 8b)
+bind_rows(removed_inferred_rows, removed_non_cohort_rows) %>%
+  write.csv(file = file.path(data_quality_dir, removed_inferred_filename),
+            row.names = FALSE)
+
+# Guard: after all corrections, every psd_id's student_id matches the roster
+sid_check <- previous_psd_corrected %>%
+  filter(!is.na(student_id)) %>%
+  distinct(psd_id, student_id) %>%
+  anti_join(master_stu_list %>% select(psd_id, student_id) %>%
+              mutate(student_id = as.character(student_id)),
+            by = c("psd_id", "student_id"))
+if (nrow(sid_check) > 0) {
+  stop("student_id(s) don't match master_stu_list after all corrections:\n",
+       paste(capture.output(print(sid_check)), collapse = "\n"))
+}
 ## -----------------------------------------------------------------------------
 ## Part 9 - Reporting-lag annotation: flag superseded placeholder records
 ## -----------------------------------------------------------------------------
 
-# NOT a change to what gets collapsed or kept — this is a pure
-# ANNOTATION, added specifically to support reporting accuracy (e.g.
-# college completion rate calculations) — a placeholder row that's since
-# been resolved by a later authoritative record shouldn't silently
-# continue counting as "still missing" in a report, even though it
-# correctly stays in the data as a historical record of what was known
-# at the time.
-#
-# MOVED HERE 2026-09-03 — originally Part 2, run immediately after
-# loading previous_psd, before ANY correction was applied. Confirmed
-# this was a real bug, not just an ordering preference: this logic
-# matches on psd_id + record_term + record_year to decide whether a
-# placeholder is "superseded" — but before the contamination
-# corrections run, a psd_id's row set can contain records belonging to
-# an ENTIRELY DIFFERENT student (e.g. 2018FOSG59 originally held 16 rows
-# that were its own plus 1 stray row actually belonging to 2018CAEA56).
-# Running this match against a contaminated row set could:
-#   - incorrectly flag a placeholder as "superseded" by an authoritative
-#     record that actually belongs to a different (wrongly-merged)
-#     student, or
-#   - fail to flag a genuinely superseded placeholder, because the
-#     authoritative record that should supersede it was sitting under a
-#     different psd_id due to not-yet-corrected contamination.
-# Running this on previous_psd_corrected — after the duplicate collapse,
-# and contamination fixes, AND then the targeted removal have ALL
-# completed — guarantees the psd_id groupings and row set being compared
-# are the final, correct ones, not a to-be-corrected snapshot.
-#
-# Confirmed via search 2026-09-03: no downstream code in this script
-# reads superseded_by_later_record — it exists purely to flow into the
-# exported file for reporting use, so moving it to run last has no
-# effect on any earlier step's logic (collapse and corrections do not 
-# depend on this flag existing beforehand).
+# Logic lives in flag_superseded(), psd_core_function_list.R
 
-# Design, confirmed 08/27/2026 session:
-#   - ELIGIBLE TO BE FLAGGED (i.e. "old/placeholder" rows): any row
-#     where status_source != "NSC" — covers STAFF, STAFF_VERIFIED,
-#     SELF-REPORTED, INFERRED, OLD_PSD, and MISSING DATA rows alike.
-#   - ELIGIBLE TO SUPERSEDE (i.e. "authoritative later record"): ONLY
-#     status_source %in% c("NSC", "STAFF_VERIFIED"). Historical plain
-#     "STAFF" rows do NOT count as authoritative — that label predates
-#     the current tiered status_source system and isn't trusted the same
-#     way current STAFF_VERIFIED is.
-#   - Rule 1 (specific term, e.g. "Fall"): superseded if an authoritative
-#     record exists for the SAME psd_id + record_term + record_year.
-#   - Rule 2 (hedge term "enrolled anytime after fall"): superseded if
-#     an authoritative record exists for the SAME psd_id + record_year,
-#     in ANY of winter/spring/summer — the hedge term itself never
-#     appears in real NSC data (NSC always resolves to a specific term
-#     via add_psd_variables()'s month()-based logic), so an exact-term
-#     match against the hedge string would never fire; the hedge is
-#     resolved by ANY more specific term landing in that same year.
-
-hedge_term <- "enrolled anytime after fall"
-specific_terms_after_fall <- c("winter", "spring", "summer")
-superseding_sources <- c("NSC", "STAFF_VERIFIED")
-
-authoritative_records <- previous_psd_corrected %>%
-  filter(status_source %in% superseding_sources) %>%
-  mutate(record_term_lower = tolower(record_term)) %>%
-  distinct(psd_id, record_term_lower, record_year)
-
-rule1_superseded <- previous_psd_corrected %>%
-  filter(!status_source %in% superseding_sources,
-         tolower(record_term) != hedge_term) %>%
-  mutate(record_term_lower = tolower(record_term)) %>%
-  semi_join(authoritative_records, by = c("psd_id", "record_term_lower", "record_year")) %>%
-  distinct(psd_id, record_term, record_year)
-
-authoritative_specific_terms <- authoritative_records %>%
-  filter(record_term_lower %in% specific_terms_after_fall) %>%
-  distinct(psd_id, record_year)
-
-rule2_superseded <- previous_psd_corrected %>%
-  filter(!status_source %in% superseding_sources,
-         tolower(record_term) == hedge_term) %>%
-  semi_join(authoritative_specific_terms, by = c("psd_id", "record_year")) %>%
-  distinct(psd_id, record_term, record_year)
-
-superseded_lookup <- bind_rows(rule1_superseded, rule2_superseded) %>%
-  mutate(superseded_by_later_record = TRUE)
-
-# ⚠️ The join key alone (psd_id + record_term + record_year) isn't
-# enough to safely apply the flag — the SAME key that correctly matches
-# a superseded placeholder row ALSO matches the authoritative row that's
-# superseding it. The extra !status_source %in% superseding_sources
-# condition is required to prevent the authoritative row itself from
-# incorrectly receiving the flag too.
-previous_psd_corrected <- previous_psd_corrected %>%
-  left_join(superseded_lookup, by = c("psd_id", "record_term", "record_year")) %>%
-  mutate(superseded_by_later_record = coalesce(superseded_by_later_record, FALSE) &
-           !status_source %in% superseding_sources)
-
-n_authoritative_flagged <- previous_psd_corrected %>%
-  filter(status_source %in% superseding_sources, superseded_by_later_record) %>%
-  nrow()
-
-if (n_authoritative_flagged > 0) {
-  stop(n_authoritative_flagged, " authoritative-source row(s) were ",
-       "incorrectly flagged as superseded — investigate the join logic ",
-       "above before continuing.")
-}
-
+previous_psd_corrected <- flag_superseded(previous_psd_corrected)
 n_superseded <- sum(previous_psd_corrected$superseded_by_later_record)
 cat(n_superseded, " row(s) flagged as superseded by a later authoritative record.\n", sep = "")
 
