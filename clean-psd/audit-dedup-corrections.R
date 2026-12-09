@@ -2,7 +2,7 @@
 ##
 ## [ PROJ ] < Community School Postsecondary Database >
 ## [ FILE ] < audit-dedup-corrections.R >
-## [ INIT ] < 09/24/2026 >
+## [ INIT ] < 09/24/2026, updated 12/9/2026 by Ariana Dimagiba >
 ##
 ################################################################################
 
@@ -55,7 +55,7 @@ site_dir <- file.path(nsc_root, school_site, school_site_psd_folder)
 dq_dir   <- file.path(site_dir, "Data Quality")
 
 before_file   <- file.path(site_dir, "20260829-rfk-psd-dimagiba.csv")        # input
-after_file    <- file.path(site_dir, "20261025-rfk-psd-sanchez-dedup.csv")  # output
+after_file    <- file.path(site_dir, "20261209-rfk-psd-dimagiba-dedup.csv")  # output
 master_file   <- file.path(site_dir, "Master Student List",
                            "master-student-list-rfk-2012-2025.csv")
 identity_csv  <- file.path(dq_dir, "20260902-rfk-identity-review-tracking-dimagiba.csv")
@@ -64,7 +64,7 @@ contam_csv    <- file.path(dq_dir, "contamination_corrections_tracking.csv")
 
 severe_threshold <- 5   # must match both dedup scripts
 
-audit_out <- file.path(dq_dir, "20261025-rfk-dedup-audit.xlsx")   # new dated name; keeps the 09/24 audit for comparison
+audit_out <- file.path(dq_dir, "20261209-rfk-dedup-audit.xlsx")   # new dated name; keeps the 09/24 audit for comparison
 
 ## ---------------------------
 ## load (all as text)
@@ -145,6 +145,7 @@ full_rebuild   <- contam_rev %>% filter(action == "full_rebuild")      %>% pull(
 reassign_rows  <- contam_rev %>% filter(action == "reassign_psd_id")
 split_ids      <- contam_rev %>% filter(action == "split_by_identity") %>% pull(psd_id)
 targeted_ids   <- r_rt %>% filter(str_detect(outcome, "missin")) %>% pull(psd_id)
+non_cohort_ids <- c("2024KOEB54")   # removed in apply script Part 8 (12/08)
 
 # every psd_id a contamination step could have added rows to or taken from
 contam_touched <- unique(c(full_rebuild, "2013PSXY40", contam$psd_id,
@@ -198,6 +199,10 @@ per_id <- full_join(
     diff = n_after - expected_after
   )
 
+per_id <- per_id %>%
+  mutate(expected_after = if_else(psd_id %in% non_cohort_ids, 0, expected_after),
+         diff = n_after - expected_after)
+
 # Not touched by any contamination step, but count isn't what the
 # collapse + targeted removal alone predict -> unexplained change
 flags$rowcount_unexplained <- per_id %>% filter(!contam, diff != 0)
@@ -211,10 +216,12 @@ flags$ids_new  <- per_id %>% filter(n_before == 0, n_after > 0)
 totals <- tibble(
   item = c("rows before", "rows after", "net change",
            "expected from collapse", "expected from targeted removal",
+           "expected from non-cohort removal",
            "net change on contamination ids"),
   rows = c(nrow(before), nrow(after), nrow(after) - nrow(before),
            -sum(per_id$excess[per_id$collapsed], na.rm = TRUE),
            -2 * length(targeted_ids),
+           -sum(per_id$n_before[per_id$psd_id %in% non_cohort_ids]),
            sum(per_id$n_after[per_id$contam]) - sum(per_id$n_before[per_id$contam]))
 )
 print(totals)
@@ -226,14 +233,15 @@ print(totals)
 # hyphen name fix (applied to everyone) and the new superseded column.
 
 untouched_ids <- setdiff(unique(before$psd_id),
-                         c(collapse_ids, identity_fix_ids, contam_touched, targeted_ids))
+                         c(collapse_ids, identity_fix_ids, contam_touched, targeted_ids,non_cohort_ids))
 
 fix_nbsp <- function(df) {
   df %>% mutate(across(any_of(c("first_name", "middle_name", "last_name")),
                        ~ str_replace_all(.x, "\u00A0", "-")))
 }
 
-b_u <- before %>% filter(psd_id %in% untouched_ids) %>% fix_nbsp()
+b_u <- before %>% filter(psd_id %in% untouched_ids) %>% fix_nbsp() %>%
+  mutate(student_id = str_squish(str_remove(student_id, "_.*$")))
 a_u <- after  %>% filter(psd_id %in% untouched_ids) %>% select(all_of(names(before)))
 
 # rows in before that don't exist in after, and vice versa
@@ -251,6 +259,7 @@ fact_key <- c("psd_id", "record_term", "record_year", "status_source", nsc_fact_
 
 flags$facts_dropped <- before %>%
   filter(!psd_id %in% contam_touched,
+         !psd_id %in% non_cohort_ids,
          !(psd_id %in% targeted_ids & status_source == "INFERRED")) %>%
   distinct(across(all_of(fact_key))) %>%
   anti_join(after %>% distinct(across(all_of(fact_key))), by = fact_key) %>%
